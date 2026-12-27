@@ -1,0 +1,56 @@
+# The two daily-data syncs of a private repository, here until its own runners are back on 1 January 2027.
+# Started by the clock or by hand only: never by a pull request, which would hand a stranger the key.
+name: Syncs
+
+on:
+  schedule:
+    - cron: '40 9 27-31 12 *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: syncs
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: estebantorrg/mitrasto-source
+          ref: main
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Check that the key can push
+        run: git push --dry-run origin main
+
+      - run: npm run catalog:fetch
+
+      - run: npm ci --workspace server
+
+      - name: Live bus index
+        run: npm --prefix server run sync:gtfs-rt
+
+      - name: Zonal timetables, on Mondays
+        run: if [ "$(date -u +%u)" = 1 ]; then npm --prefix server run sync:gtfs; fi
+
+      - name: Commit what changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          guarda() { # guarda <title> <files...>
+            title=$1; shift
+            [ -z "$(git status --porcelain "$@")" ] && return 0
+            git add "$@"
+            git commit -m "$title" -m "[skip ci]"
+          }
+          guarda "chore(data): merge today's GTFS build into the GTFS-RT index" server/src/data/gtfs_rt_index.json
+          guarda "chore(data): refresh zonal schedules" server/src/data/gtfs_zonal.json server/src/data/recorridos.json
+          git push origin main
